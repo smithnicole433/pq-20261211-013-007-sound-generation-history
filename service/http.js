@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {extname, resolve} from 'node:path';
 import {check, Invalid} from '../programme/contract.js';
 import {waveform, wav, signature} from '../media/wave.js';
-import {sourceInfo} from '../media/sources.js';
+import {selectSource, selectVersion} from '../media/sources.js';
 import {dispatchSlip} from '../programme/report.js';
 
 const types = {
@@ -41,11 +41,19 @@ async function object(request) {
   return value;
 }
 
+function requireVersion(id, generation) {
+  const source = selectSource(id);
+  const version = selectVersion(id, generation);
+  check(source && version, 'missing_sample',
+    source ? source.label + ' 第 ' + generation + ' 代样本缺失，不能用其他代声音顶替' : '没有该音源', 404);
+  return {source, version};
+}
+
 function sendAudio(request, response, id, generation) {
-  const info = sourceInfo(id);
-  check(info && info.generation === generation, 'unknown_audio', '没有该版本的音源', 404);
-  const body = wav(id);
-  const headers = {etag: '"' + signature(id) + '"', 'cache-control': 'public, max-age=31536000, immutable'};
+  const {source} = requireVersion(id, generation);
+  const body = wav(id, generation);
+  check(body, 'missing_sample', source.label + ' 第 ' + generation + ' 代样本缺失，不能用其他代声音顶替', 404);
+  const headers = {etag: '"' + signature(id, generation) + '"', 'cache-control': 'public, max-age=31536000, immutable'};
   if (request.headers['if-none-match'] === headers.etag) {
     response.writeHead(304, headers);
     response.end();
@@ -68,13 +76,12 @@ function readApi(request, response, path, desk) {
     }
     return json(response, 200, entry);
   }
-  const graph = path.match(/^\/api\/outline\/([a-z]+)\/(\d+)$/u);
+  const graph = path.match(/^\/api\/outline\/([a-z]+)\/(\d+)\/(\d+)$/u);
   if (graph) {
-    const info = sourceInfo(graph[1]);
-    check(info, 'unknown_audio', '没有该音源', 404);
-    const bins = Number(graph[2]);
+    const {version} = requireVersion(graph[1], Number(graph[2]));
+    const bins = Number(graph[3]);
     check(Number.isSafeInteger(bins) && bins >= 12 && bins <= 160, 'bad_bins', '波形查询范围不正确');
-    return json(response, 200, {id: graph[1], generation: info.generation, bins: waveform(graph[1], bins)});
+    return json(response, 200, {id: graph[1], generation: version.generation, bins: waveform(graph[1], version.generation, bins)});
   }
   const audio = path.match(/^\/api\/audio\/([a-z]+)\/(\d+)\.wav$/u);
   check(audio, 'missing', '不存在这个入口', 404);

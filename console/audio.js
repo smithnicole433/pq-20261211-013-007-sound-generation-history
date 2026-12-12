@@ -1,4 +1,4 @@
-import {request, soundUrl} from './api.js';
+import {request, soundUrl, RemoteError} from './api.js';
 import {stemsAt} from '../programme/schedule.js';
 
 function dataView(bytes) {
@@ -22,10 +22,21 @@ async function digest(bytes) {
 }
 
 async function load(track, rate, signal) {
-  const response = await request(soundUrl(track), {signal});
+  let response;
+  try {
+    response = await request(soundUrl(track), {signal});
+  } catch (error) {
+    if (error instanceof RemoteError && error.code === 'missing_sample') {
+      throw new Error('缺失样本：' + track.label + ' 第 ' + track.generation +
+        ' 代无法恢复，不会用现行声音顶替已签原声');
+    }
+    throw error;
+  }
   const bytes = await response.arrayBuffer();
   const given = await digest(bytes);
-  if (given !== track.digest) throw new Error('收到的声纹与工作版不一致');
+  if (given !== track.digest) {
+    throw new Error('收到的声纹与工作版不一致（' + track.label + ' 第 ' + track.generation + ' 代）');
+  }
   const view = checkWave(bytes, track, rate);
   const pcm = new Float32Array(track.frames);
   for (let i = 0; i < pcm.length; i++) pcm[i] = view.getInt16(44 + i * 2, true) / 32768;
@@ -41,8 +52,10 @@ export function cueNodes(context, assets, origin, startAt, rate) {
   bus.connect(context.destination);
   const sounding = [];
   const locations = stemsAt(assets.map(asset => asset.track), startAt, Infinity);
+  const findAsset = track => assets.find(asset => asset.track.id === track.id &&
+    asset.track.generation === track.generation);
   for (const {track, cursor, sourceFrame} of locations) {
-    const {pcm} = assets.find(asset => asset.track.id === track.id);
+    const {pcm} = findAsset(track);
     const source = context.createBufferSource();
     const native = context.createBuffer(1, pcm.length, rate);
     native.copyToChannel(pcm, 0);

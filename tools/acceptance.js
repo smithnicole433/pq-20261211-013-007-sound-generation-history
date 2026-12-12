@@ -32,13 +32,33 @@ async function verify(preset) {
     assert.ok(stability(current.layout) <= .1);
     assert.ok(!groups.entry.audio && !groups.setup.audio && !groups.waveform.audio);
     assert.equal(groups.waveform.waveform.count, 1);
-    for (const phase of ['unsafe-audio', 'safe-audio', 'archived']) {
-      assert.equal(groups[phase].audio.count, 2);
-      assert.equal(groups[phase].audio.failed, 0);
+    const audioPhases = ['unsafe-audio', 'safe-audio', 'new-audio', 'archived', 'second-review'];
+    for (const phase of audioPhases) {
+      assert.equal(groups[phase].audio.count, 2, phase);
+      assert.equal(groups[phase].audio.failed, 0, phase);
+      assert.ok(groups[phase].audio.wire <= 185000, phase + ' transfers ' + groups[phase].audio.wire);
     }
+    const missingRows = result.rows.filter(row => row.phase === 'missing-sample' && row.category === 'audio');
+    assert.equal(missingRows.length, 2);
+    assert.equal(missingRows.find(row => row.path.endsWith('/wings/1.wav')).status, 404);
+    assert.ok(missingRows.every(row => row.error || row.status >= 400));
+    assert.deepEqual(result.rows.filter(row => row.phase === 'missing-sample' && row.category === 'audio')
+      .map(row => row.path).sort(),
+      ['/api/audio/chime/1.wav', '/api/audio/wings/1.wav']);
     assert.deepEqual(result.rows.filter(row => row.phase === 'safe-audio' && row.category === 'audio')
-      .map(row => row.path).sort(), ['/api/audio/chime/1.wav', '/api/audio/paving/1.wav']);
+      .map(row => row.path).sort(), ['/api/audio/chime/1.wav', '/api/audio/wings/1.wav']);
+    assert.deepEqual(result.rows.filter(row => row.phase === 'new-audio' && row.category === 'audio')
+      .map(row => row.path).sort(), ['/api/audio/chime/1.wav', '/api/audio/wings/2.wav']);
+    assert.deepEqual(result.rows.filter(row => row.phase === 'archived' && row.category === 'audio')
+      .map(row => row.path).sort(), ['/api/audio/chime/1.wav', '/api/audio/wings/1.wav']);
+    assert.deepEqual(result.rows.filter(row => row.phase === 'second-review' && row.category === 'audio')
+      .map(row => row.path).sort(), ['/api/audio/chime/1.wav', '/api/audio/wings/2.wav']);
     assert.deepEqual(result.rows.filter(row => row.phase === 'review' && row.category === 'audio'), []);
+    assert.deepEqual(result.rows.filter(row => row.phase === 'upgrade' && row.category === 'audio'), []);
+    const beforeSwitch = new Set(result.rows
+      .filter(row => ['entry', 'setup', 'waveform', 'unsafe-audio', 'review', 'revision', 'safe-audio', 'issue'].includes(row.phase))
+      .map(row => row.path));
+    assert.ok(!beforeSwitch.has('/api/audio/wings/2.wav'), '切换前不得预载同一音色的另一生成版本');
     if (preset === 'split') {
       for (const [module, phase] of [['desk', 'setup'], ['graph', 'waveform'], ['audio', 'unsafe-audio'], ['release', 'review']]) {
         const chunk = manifest.split.find(entry => entry.sources.includes('console/' + module + '.js'));

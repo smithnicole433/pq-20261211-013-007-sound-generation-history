@@ -4,13 +4,19 @@ function number(label, name, min, max, value) {
   return node('label', {}, label, node('input', {type: 'number', name, min, max, value, step: 1, required: true}));
 }
 
+function sourceValue(track) {
+  return track.id + '/' + track.generation;
+}
+
 function trackForm(detail, role, track) {
   const select = node('select', {name: 'source'}, ...detail.sources.filter(item => item.role === role)
-    .map(item => node('option', {value: item.id}, item.label)));
-  select.value = track.id;
+    .flatMap(item => item.generations.map(generation =>
+      node('option', {value: item.id + '/' + generation},
+        item.label + ' 第 ' + generation + ' 代' + (generation === item.generation ? '（现行）' : '')))));
+  select.value = sourceValue(track);
   return node('fieldset', {'data-role': role},
     node('legend', {}, role === 'signal' ? '提示音' : '背景声'),
-    node('label', {}, '声纹', select),
+    node('label', {}, '声纹与代数', select),
     number('音量 %', 'level', 20, 100, track.level),
     number('声像（左负右正）', 'pan', -100, 100, track.pan),
     number('延后毫秒', 'delay', 0, 600, track.delay));
@@ -36,7 +42,9 @@ export function editor(host, detail, actions) {
   const form = formSubmit(node('form', {}, board, block({class: 'controls'}, save)), async () => {
     const tracks = Array.from(board.querySelectorAll('fieldset'), group => {
       const value = key => group.querySelector('[name="' + key + '"]').value;
-      return {id: value('source'), level: Number(value('level')), pan: Number(value('pan')), delay: Number(value('delay'))};
+      const [id, generationText] = value('source').split('/');
+      return {id, generation: Number(generationText),
+        level: Number(value('level')), pan: Number(value('pan')), delay: Number(value('delay'))};
     });
     await actions.send('save', {tracks}, work.revision);
   });

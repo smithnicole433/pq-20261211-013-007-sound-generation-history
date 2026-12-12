@@ -28,3 +28,4 @@ export function deskRequest(scene, action, input, key) {
 }
 
 export const soundUrl = track => 'audio/' + track.id + '/' + track.generation + '.wav';
+export const outlineUrl = track => 'outline/' + track.id + '/' + track.generation + '/';

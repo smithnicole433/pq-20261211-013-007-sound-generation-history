@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {test} from 'node:test';
-import {catalog, selectScene, sourceInfo, sampleRate} from '../media/sources.js';
+import {catalog, selectScene, sourceInfo, selectVersion, currentGeneration, sampleRate} from '../media/sources.js';
 import {readSamples, signature, wav, waveform} from '../media/wave.js';
 import {ceiling, gains, programme} from '../programme/mix.js';
 import {stemsAt, times} from '../programme/schedule.js';
@@ -12,35 +12,65 @@ test('each cue source provides repeatable PCM with an independently checkable he
   const sources = catalog(scene);
   assert.deepEqual(sources.map(row => row.id), ['chime', 'wings', 'paving']);
   for (const source of sources) {
-    const wave = wav(source.id);
-    assert.equal(wave.subarray(0, 4).toString(), 'RIFF');
-    assert.equal(wave.subarray(8, 16).toString(), 'WAVEfmt ');
-    assert.equal(wave.readUInt32LE(4), wave.length - 8);
-    assert.equal(wave.readUInt16LE(20), 1);
-    assert.equal(wave.readUInt16LE(22), 1);
-    assert.equal(wave.readUInt32LE(24), sampleRate);
-    assert.equal(wave.readUInt16LE(34), 16);
-    assert.equal(wave.readUInt32LE(40), 2 * source.frames);
-    assert.equal(wave.readInt16LE(wave.length - 2), 0);
-    const index = Math.floor(source.frames / 3);
-    const pcm = readSamples(source.id);
-    assert.equal(wave.readInt16LE(44 + index * 2), pcm[index]);
-    assert.ok(pcm.some(sample => Math.abs(sample) > 1500));
-    assert.ok(source.cues.every(mark => 0 <= mark.frame && mark.frame < source.frames));
-    assert.equal(createHash('sha256').update(wave).digest('hex'), signature(source.id));
-    assert.deepEqual(wav(source.id), wave);
+    for (const generation of source.generations) {
+      const wave = wav(source.id, generation);
+      assert.equal(wave.subarray(0, 4).toString(), 'RIFF');
+      assert.equal(wave.subarray(8, 16).toString(), 'WAVEfmt ');
+      assert.equal(wave.readUInt32LE(4), wave.length - 8);
+      assert.equal(wave.readUInt16LE(20), 1);
+      assert.equal(wave.readUInt16LE(22), 1);
+      assert.equal(wave.readUInt32LE(24), sampleRate);
+      assert.equal(wave.readUInt16LE(34), 16);
+      assert.equal(wave.readUInt32LE(40), 2 * selectVersion(source.id, generation).frames);
+      const index = Math.floor(selectVersion(source.id, generation).frames / 3);
+      const pcm = readSamples(source.id, generation);
+      assert.equal(wave.readInt16LE(44 + index * 2), pcm[index]);
+      assert.ok(pcm.some(sample => Math.abs(sample) > 1500));
+      assert.ok(selectVersion(source.id, generation).cues.every(mark => 0 <= mark.frame && mark.frame < pcm.length));
+      assert.equal(createHash('sha256').update(wave).digest('hex'), signature(source.id, generation));
+      assert.deepEqual(wav(source.id, generation), wave);
+    }
     assert.equal(Object.hasOwn(source, 'shape'), false);
   }
-  assert.notEqual(signature('wings'), signature('paving'));
-  assert.equal(wav('missing'), null);
+  assert.notEqual(signature('wings', 1), signature('paving', 1));
+  assert.equal(wav('missing', 1), null);
   assert.equal(sourceInfo('missing'), null);
+});
+
+test('wings generations share one public name but keep independent PCM, cues and digests', () => {
+  const info = sourceInfo('wings');
+  assert.deepEqual(info.generations, [1, 2]);
+  assert.equal(currentGeneration('wings'), 2);
+  assert.equal(info.generation, 2);
+  assert.equal(info.label, '鸽铃声纹');
+  const first = wav('wings', 1);
+  const second = wav('wings', 2);
+  assert.notDeepEqual(first, second);
+  assert.notEqual(signature('wings', 1), signature('wings', 2));
+  assert.equal(selectVersion('wings', 1).frames, selectVersion('wings', 2).frames);
+  assert.notDeepEqual(selectVersion('wings', 1).cues, selectVersion('wings', 2).cues);
+  assert.equal(wav('wings', 3), null);
+  assert.equal(readSamples('wings', 3), null);
+  assert.equal(signature('wings', 3), null);
+  assert.equal(waveform('wings', 3, 12), null);
+  const upgraded = programme('arch', [{id: 'chime', generation: 1, level: 69, pan: -20, delay: 0},
+    {id: 'wings', generation: 2, level: 48, pan: 30, delay: 100}]);
+  const original = programme('arch', [{id: 'chime', generation: 1, level: 69, pan: -20, delay: 0},
+    {id: 'wings', generation: 1, level: 48, pan: 30, delay: 100}]);
+  assert.notEqual(upgraded.fingerprint, original.fingerprint);
+  assert.deepEqual(upgraded.tracks.map(track => track.generation), [1, 2]);
+  assert.deepEqual(original.tracks.map(track => track.generation), [1, 1]);
+  assert.equal(upgraded.tracks[1].digest, signature('wings', 2));
+  assert.deepEqual(upgraded.tracks[1].cues, selectVersion('wings', 2).cues);
+  assert.throws(() => programme('arch', [{id: 'chime', level: 69, pan: -20, delay: 0},
+    {id: 'wings', generation: 3, level: 48, pan: 30, delay: 100}]), {code: 'bad_generation'});
 });
 
 test('waveform covers the first and last partial slices without fetching layout-specific PCM', () => {
   const stem = 'paving';
-  const pcm = readSamples(stem);
+  const pcm = readSamples(stem, 1);
   const slots = 79;
-  const bins = waveform(stem, slots);
+  const bins = waveform(stem, 1, slots);
   assert.equal(bins.length, slots);
   for (const i of [0, 1, 37, 39, 76, 77, 78]) {
     const first = Math.floor(i * pcm.length / slots);
@@ -48,8 +78,9 @@ test('waveform covers the first and last partial slices without fetching layout-
     const slice = pcm.subarray(first, end);
     assert.deepEqual(bins[i], [Math.min(0, ...slice), Math.max(0, ...slice)]);
   }
-  assert.notDeepEqual(waveform(stem, 13), waveform('chime', 13));
-  assert.equal(waveform('missing', 41), null);
+  assert.notDeepEqual(waveform(stem, 1, 13), waveform('chime', 1, 13));
+  assert.notDeepEqual(waveform('wings', 1, 13), waveform('wings', 2, 13));
+  assert.equal(waveform('missing', 1, 41), null);
 });
 
 test('normalization and gain staging bind distinct roles, source identity and versioned offset', () => {
@@ -57,7 +88,7 @@ test('normalization and gain staging bind distinct roles, source identity and ve
   const reversed = programme('arch', safe.toReversed());
   assert.equal(normal.fingerprint, reversed.fingerprint);
   assert.deepEqual(normal.tracks.map(track => track.role), ['signal', 'texture']);
-  assert.equal(normal.tracks[0].digest, signature('chime'));
+  assert.equal(normal.tracks[0].digest, signature('chime', 1));
   assert.equal(normal.tracks[1].startFrame, 2080);
   assert.deepEqual(normal.tracks[1].cues, sourceInfo('paving').cues);
   assert.equal(normal.frames, 43200 + 2080);
@@ -81,7 +112,7 @@ test('peaks measure actual overlap and not the addition of unrelated maximum amp
   assert.ok(Number.isSafeInteger(unsafe.signal.firstBreach));
   assert.equal(unsafe.signal.safe, false);
   const first = unsafe.signal.firstBreach;
-  const raw = unsafe.tracks.map(track => readSamples(track.id));
+  const raw = unsafe.tracks.map(track => readSamples(track.id, track.generation));
   const sample = frame => Math.abs((raw[0][frame] + raw[1][frame]) / 32768);
   assert.ok(sample(first) > ceiling);
   for (let previous = 0; previous < first; previous++) assert.ok(sample(previous) <= ceiling);
@@ -116,7 +147,7 @@ test('programme timeline ties cue offsets to source positions on half-open bound
   assert.deepEqual(middle.map(unit => [unit.track.id, unit.sourceFrame, unit.cursor, unit.length]),
     [['chime', 2079, 0, 2], ['paving', 0, 1, 1]]);
   const after = stemsAt(plan.tracks, 44800, 44832);
-  assert.deepEqual(after.map(unit => unit.track.id), ['paving']);
+  assert.deepEqual(after.map(unit => [unit.track.id]), [['paving']]);
   assert.equal(after[0].sourceFrame, 42720);
   assert.deepEqual(stemsAt(plan.tracks, plan.frames, plan.frames + 1), []);
 });

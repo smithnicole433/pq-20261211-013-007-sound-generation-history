@@ -9,7 +9,7 @@ function row(track, timebase) {
   const times = [track.startFrame, track.startFrame + track.frames].map(frame => duration(frame, timebase));
   return node('li', {class: 'slip-row'}, node('strong', {}, track.label),
     paragraph('开始 ' + times[0] + ' · 停声 ' + times[1]),
-    paragraph('音量 ' + track.level + '% · ' + direction(track.pan) + ' · 声纹 v' + track.generation, {class: 'desc'}));
+    paragraph('音量 ' + track.level + '% · ' + direction(track.pan) + ' · 声纹第 ' + track.generation + ' 代', {class: 'desc'}));
 }
 
 export function slip(record, view, watch) {

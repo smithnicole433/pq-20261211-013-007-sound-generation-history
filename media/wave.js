@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {sampleRate, selectSource} from './sources.js';
+import {sampleRate, selectSource, selectVersion} from './sources.js';
 
 const twopi = 2 * Math.PI;
 const buffers = new Map();
@@ -30,15 +30,15 @@ function footfall(t, at, noise, gain) {
   return gain * Math.min(1, dt * 190) * Math.exp(-dt * 22) * (.63 * tone(121, dt) + .3 * noise);
 }
 
-function samples(source) {
-  const result = new Int16Array(source.frames);
-  let seed = 17891;
+function samples(source, version) {
+  const result = new Int16Array(version.frames);
+  let seed = 17891 + version.generation * 104729;
   for (let frame = 0; frame < result.length; frame++) {
     const t = frame / sampleRate;
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     const noise = seed / 2147483648 - 1;
     let value;
-    switch (source.shape) {
+    switch (version.shape) {
       case 'strike':
         value = strike(t, 0, 454) + strike(t, 1.1, 548) * .86 + strike(t, 2.1, 454) * .36;
         break;
@@ -48,6 +48,11 @@ function samples(source) {
       case 'wing': {
         const swell = .5 + .5 * tone(1.27, t - .25);
         value = (tone(474, t + .005 * tone(8, t)) * .47 + tone(574, t) * .36 + noise * .12) * swell;
+        break;
+      }
+      case 'wing2': {
+        const swell = .5 + .5 * tone(1.61, t - .18);
+        value = (tone(528, t + .006 * tone(7.3, t)) * .44 + tone(631, t) * .33 + noise * .09) * swell;
         break;
       }
       default:
@@ -60,16 +65,19 @@ function samples(source) {
   return result;
 }
 
-export function readSamples(id) {
+export function readSamples(id, generation) {
   const source = selectSource(id);
-  if (!source) return null;
-  if (!buffers.has(id)) buffers.set(id, samples(source));
-  return buffers.get(id);
+  const version = selectVersion(id, generation);
+  if (!source || !version) return null;
+  const key = id + '#' + version.generation;
+  if (!buffers.has(key)) buffers.set(key, samples(source, version));
+  return buffers.get(key);
 }
 
-export function wav(id) {
-  const pcm = readSamples(id);
-  if (!pcm) return null;
+export function wav(id, generation) {
+  const version = selectVersion(id, generation);
+  const pcm = readSamples(id, generation);
+  if (!version || !pcm) return null;
   const result = Buffer.alloc(44 + pcm.length * 2);
   result.write('RIFF', 0);
   result.writeUInt32LE(result.length - 8, 4);
@@ -87,8 +95,8 @@ export function wav(id) {
   return result;
 }
 
-export function waveform(id, slots) {
-  const pcm = readSamples(id);
+export function waveform(id, generation, slots) {
+  const pcm = readSamples(id, generation);
   if (!pcm) return null;
   return Array.from({length: slots}, (_, i) => {
     const from = Math.floor(i * pcm.length / slots);
@@ -103,7 +111,7 @@ export function waveform(id, slots) {
   });
 }
 
-export function signature(id) {
-  const data = wav(id);
+export function signature(id, generation) {
+  const data = wav(id, generation);
   return data ? createHash('sha256').update(data).digest('hex') : null;
 }

@@ -1,4 +1,4 @@
-import {query} from './api.js';
+import {query, outlineUrl, RemoteError} from './api.js';
 import {node, paragraph, duration, block} from './nodes.js';
 
 function plot(item, bins, color) {
@@ -33,9 +33,14 @@ export async function inspectTrack(host, source, signal, seek, startFrame) {
   }));
   host.replaceChildren(graph, points);
   try {
-    const data = await query('outline/' + source.id + '/64', signal);
+    const data = await query(outlineUrl(source) + '64', signal);
     if (!signal.aborted) plot(graph, data.bins, source.shade);
   } catch (error) {
-    if (!signal.aborted) graph.replaceWith(paragraph(error.message, {class: 'error'}));
+    if (!signal.aborted) {
+      const message = error instanceof RemoteError && error.code === 'missing_sample'
+        ? '缺失样本：' + source.label + ' 第 ' + source.generation + ' 代无法恢复，不能展示其他代波形'
+        : error.message;
+      graph.replaceWith(paragraph(message, {class: 'error'}));
+    }
   }
 }

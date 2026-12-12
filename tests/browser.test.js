@@ -61,5 +61,29 @@ test('Chromium refuses to assert an audition for a regenerated body with the sam
       return error.message;
     }
   }, plan);
-  assert.equal(hint, '收到的声纹与工作版不一致');
+  assert.equal(hint, '收到的声纹与工作版不一致（铜片试音 第 1 代）');
+});
+
+test('Chromium rejects a late different-generation body even when it answers the pinned request', async t => {
+  const {page} = await pageFor(t);
+  const {programme} = await import('../programme/mix.js');
+  const pinned = programme('arch', [{id: 'chime', generation: 1, level: 69, pan: -20, delay: 0},
+    {id: 'wings', generation: 1, level: 48, pan: 30, delay: 100}]);
+  // The desk pinned wings generation 1; a delayed second-generation body must never take its place.
+  await page.route('**/api/audio/wings/1.wav', async route => {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const reply = await route.fetch();
+    const swapped = await page.request.get(reply.url().replace('/wings/1.wav', '/wings/2.wav'));
+    await route.fulfill({response: reply, body: await swapped.body()});
+  });
+  const hint = await page.evaluate(async details => {
+    const {ready} = await import('/probe.js');
+    try {
+      await ready(details);
+      return null;
+    } catch (error) {
+      return error.message;
+    }
+  }, pinned);
+  assert.match(hint, /鸽铃声纹 第 1 代/u);
 });

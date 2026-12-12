@@ -70,7 +70,7 @@ test('a signed rehearsal and its slip retain the original source after a further
   const first = desk.show('arch-1');
   const slip = dispatchSlip(first);
   assert.match(slip, /^门楼开场\n展次 arch-1 · 工作版 1/u);
-  assert.match(slip, /背景声 · 巷口脚步 · paving v1/u);
+  assert.match(slip, /背景声 · 巷口脚步 · paving 第 1 代/u);
   assert.match(slip, /0\.130 秒/u);
   assert.match(slip, new RegExp(first.plan.fingerprint, 'u'));
   assert.throws(() => desk.perform('arch', 'issue', 'second-same-version', {revision: 1, name: '重复'}), {code: 'already_issued'});
@@ -86,6 +86,53 @@ test('a signed rehearsal and its slip retain the original source after a further
   assert.equal(desk.show('arch-2').plan.tracks[1].id, 'wings');
   assert.equal(desk.show('arch-1').plan.tracks[1].id, 'paving');
   assert.equal(dispatchSlip(desk.show('arch-1')), slip);
+});
+
+test('updating one timbre to a new generation rechecks the mix while signed shows keep their own samples', t => {
+  const desk = local(t);
+  const genOne = [{id: 'chime', generation: 1, level: 65, pan: -27, delay: 0},
+    {id: 'wings', generation: 1, level: 48, pan: 39, delay: 115}];
+  const genTwo = [{...genOne[0]}, {...genOne[1], generation: 2}];
+  desk.perform('arch', 'save', 'gen-one-save', {revision: 0, tracks: genOne});
+  const firstPlan = desk.desk('arch').plan;
+  desk.perform('arch', 'hear', 'gen-one-hear', {revision: 1, ...measured(firstPlan)});
+  const firstIssue = desk.perform('arch', 'issue', 'gen-one-issue', {revision: 1, name: '一代晚场'});
+  const firstWings = firstPlan.tracks.find(track => track.id === 'wings');
+  assert.equal(firstWings.generation, 1);
+
+  const upgrade = desk.perform('arch', 'save', 'gen-two-save', {revision: 1, tracks: genTwo});
+  const secondPlan = desk.desk('arch').plan;
+  assert.equal(upgrade.rehearsal, null);
+  assert.notEqual(secondPlan.fingerprint, firstPlan.fingerprint);
+  const secondWings = secondPlan.tracks.find(track => track.id === 'wings');
+  assert.equal(secondWings.generation, 2);
+  assert.notEqual(secondWings.digest, firstWings.digest);
+  assert.deepEqual(secondWings.cues.map(cue => cue.frame), [2600, 13600, 31600]);
+  assert.deepEqual(firstWings.cues.map(cue => cue.frame), [2400, 13200, 31200]);
+
+  // An audition measured against the first generation cannot confirm the new plan.
+  assert.throws(() => desk.perform('arch', 'hear', 'stale-generation-hear',
+    {revision: 2, ...measured(firstPlan)}), {code: 'old_mix'});
+  desk.perform('arch', 'hear', 'gen-two-hear', {revision: 2, ...measured(secondPlan)});
+  const secondIssue = desk.perform('arch', 'issue', 'gen-two-issue', {revision: 2, name: '二代晚场'});
+  assert.equal(secondIssue.exhibition.key, 'arch-2');
+
+  // Both signed shows remain pinned to their own generation, cues and digest.
+  const archivedOne = desk.show('arch-1');
+  const archivedTwo = desk.show('arch-2');
+  assert.equal(archivedOne.plan.tracks[1].generation, 1);
+  assert.equal(archivedTwo.plan.tracks[1].generation, 2);
+  assert.equal(archivedOne.plan.tracks[1].digest, firstWings.digest);
+  assert.equal(archivedTwo.plan.tracks[1].digest, secondWings.digest);
+  assert.deepEqual(archivedOne.plan.tracks[1].cues, firstWings.cues);
+  assert.equal(dispatchSlip(archivedOne), dispatchSlip(desk.show(firstIssue.exhibition.key)));
+  assert.match(dispatchSlip(archivedOne), /鸽铃声纹 · wings 第 1 代/u);
+  assert.match(dispatchSlip(archivedTwo), /鸽铃声纹 · wings 第 2 代/u);
+
+  // A request for a generation that does not exist never falls back to another one.
+  assert.throws(() => desk.perform('arch', 'save', 'phantom-generation',
+    {revision: 2, tracks: [{...genTwo[0]}, {...genTwo[1], generation: 9}]}), {code: 'bad_generation'});
+  assert.equal(desk.desk('arch').revision, 2);
 });
 
 test('persisted transaction resumes after process restart and a later revision', async t => {

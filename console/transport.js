@@ -3,6 +3,9 @@ import {timings} from './positions.js';
 
 export function transport(host, plan, sources, options) {
   const status = paragraph('等待试听', {'data-transport': true});
+  const versions = block({class: 'controls'}, ...plan.tracks.map(track =>
+    paragraph(track.label + ' · 采用第 ' + track.generation + ' 代 · 摘要 ' + track.digest.slice(0, 12),
+      {class: 'desc', 'data-generation': track.id + '/' + track.generation})));
   const cursor = node('input', {type: 'range', min: 0, max: plan.frames, step: 1, value: 0, 'aria-label': '试听位置'});
   const meter = node('output', {'data-time': true}, duration(0, plan.sampleRate));
   const marks = block({});
@@ -78,7 +81,11 @@ export function transport(host, plan, sources, options) {
       const {inspectTrack} = await import('./graph.js');
       if (signal.aborted) return;
       const choice = sources.find(entry => entry.id === track.id);
-      await inspectTrack(marks, choice, signal, jump, track.startFrame);
+      const descriptor = {
+        id: track.id, label: track.label, shade: choice?.shade ?? '#43856d',
+        generation: track.generation, cues: track.cues, sampleRate: plan.sampleRate,
+      };
+      await inspectTrack(marks, descriptor, signal, jump, track.startFrame);
     } catch (error) {
       if (!signal.aborted) marks.textContent = error.message;
     }
@@ -87,10 +94,10 @@ export function transport(host, plan, sources, options) {
   cursor.addEventListener('input', () => jump(Number(cursor.value)));
   const graphControls = plan.tracks.map(track => {
     const source = sources.find(item => item.id === track.id);
-    return action('查看' + source.label + '波形', () => showGraph(track),
+    return action('查看' + (source?.label ?? track.label) + ' v' + track.generation + ' 波形', () => showGraph(track),
       {class: 'alt', 'data-graph': track.id});
   });
-  host.replaceChildren(h3('试听检查'), mixSummary(plan), status, commands,
+  host.replaceChildren(h3('试听检查'), mixSummary(plan), versions, status, commands,
     node('label', {}, '试听位置', cursor, meter), block({class: 'controls'}, ...graphControls), marks, schedule, proof);
 
   return locked => {

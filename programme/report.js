@@ -15,7 +15,7 @@ function describe(track, rate) {
   const side = track.pan === 0 ? '居中' : (track.pan < 0 ? '向左 ' : '向右 ') + Math.abs(track.pan);
   const marks = track.cues.map(mark => '    ' + mark.label + ' · ' + point(track.startFrame + mark.frame, rate));
   return [
-    voice + ' · ' + track.label + ' · ' + track.id + ' v' + track.generation,
+    voice + ' · ' + track.label + ' · ' + track.id + ' 第 ' + track.generation + ' 代',
     '  电平 ' + track.level + '% · ' + side,
     '  时段 ' + point(track.startFrame, rate) + ' 至 ' + point(track.startFrame + track.frames, rate),
     '  音源摘要 ' + track.digest,

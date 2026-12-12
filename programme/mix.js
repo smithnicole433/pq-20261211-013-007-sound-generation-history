@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {selectScene, selectSource, catalog, frameDelay, sampleRate} from '../media/sources.js';
+import {selectScene, selectSource, selectVersion, currentGeneration, catalog, frameDelay, sampleRate} from '../media/sources.js';
 import {signature, readSamples} from '../media/wave.js';
 import {check, whole} from './contract.js';
 
@@ -11,6 +11,12 @@ export function gains(level, pan) {
   return [power * Math.cos(angle), power * Math.sin(angle)];
 }
 
+function chosenGeneration(track) {
+  if (track.generation === undefined) return currentGeneration(track.id);
+  check(Number.isSafeInteger(track.generation), 'bad_generation', '音源代数不正确');
+  return track.generation;
+}
+
 function normalized(scene, choices) {
   check(Array.isArray(choices) && choices.length === 2, 'bad_mix', '每个展次需有一条提示和一条背景');
   const seen = new Set();
@@ -19,18 +25,23 @@ function normalized(scene, choices) {
     const source = selectSource(track.id);
     check(!seen.has(source.role), 'duplicate_role', '一条提示或一条背景只能选一份声纹');
     seen.add(source.role);
+    const generation = chosenGeneration(track);
+    const version = selectVersion(track.id, generation);
+    check(version, 'bad_generation', '该音色没有这一代音源', 422);
     const level = whole(track.level, 20, 100, '电平');
     const pan = whole(track.pan, -100, 100, '声像');
     const delay = whole(track.delay, 0, 600, '起点偏移');
-    return {id: track.id, role: source.role, label: source.label, cues: source.cues,
+    const digest = signature(track.id, version.generation);
+    check(digest, 'missing_sample', source.label + ' 第 ' + generation + ' 代样本缺失，无法办理', 409);
+    return {id: track.id, role: source.role, label: source.label, cues: version.cues,
       level, pan, delay, startFrame: frameDelay(delay),
-      frames: source.frames, generation: source.generation, digest: signature(track.id), gains: gains(level, pan)};
+      frames: version.frames, generation: version.generation, digest, gains: gains(level, pan)};
   });
   return tracks.sort((a, b) => a.role === 'signal' ? -1 : b.role === 'signal' ? 1 : 0);
 }
 
 function observe(tracks, length) {
-  const lanes = tracks.map(track => ({...track, pcm: readSamples(track.id)}));
+  const lanes = tracks.map(track => ({...track, pcm: readSamples(track.id, track.generation)}));
   const peaks = [0, 0];
   let firstBreach = null;
   for (let frame = 0; frame < length; frame++) {

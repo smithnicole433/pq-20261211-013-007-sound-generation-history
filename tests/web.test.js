@@ -43,16 +43,29 @@ test('wave and waveform are separate resources with generation and bounded brows
   assert.equal((await cached.arrayBuffer()).byteLength, 0);
   const wrong = await get('/api/audio/chime/99.wav', {'if-none-match': '"' + digest + '"'});
   assert.equal(wrong.status, 404);
-  assert.equal((await wrong.json()).code, 'unknown_audio');
-  const preview = await get('/api/outline/chime/64');
+  assert.equal((await wrong.json()).code, 'missing_sample');
+  const wingsTwo = await get('/api/audio/wings/2.wav');
+  assert.equal(wingsTwo.status, 200);
+  assert.notDeepEqual(Buffer.from(await wingsTwo.arrayBuffer()), Buffer.from(await (await get('/api/audio/wings/1.wav')).arrayBuffer()));
+  const missingGeneration = await get('/api/audio/wings/3.wav');
+  assert.equal(missingGeneration.status, 404);
+  assert.match((await missingGeneration.json()).message, /鸽铃声纹/u);
+  const preview = await get('/api/outline/chime/1/64');
   assert.equal(preview.status, 200);
   const data = await preview.json();
   assert.equal(data.bins.length, 64);
   assert.equal(data.generation, 1);
   assert.equal(data.id, 'chime');
   assert.ok(JSON.stringify(data).length < pcm.length / 20);
+  const newPreview = await get('/api/outline/wings/2/64').then(reply => reply.json());
+  const oldPreview = await get('/api/outline/wings/1/64').then(reply => reply.json());
+  assert.equal(newPreview.generation, 2);
+  assert.notDeepEqual(newPreview.bins, oldPreview.bins);
+  const missingOutline = await get('/api/outline/wings/3/64');
+  assert.equal(missingOutline.status, 404);
+  assert.equal((await missingOutline.json()).code, 'missing_sample');
   for (const level of [11, 161, 999999999999999999]) {
-    const result = await get('/api/outline/chime/' + level);
+    const result = await get('/api/outline/chime/1/' + level);
     assert.equal(result.status, 422);
     assert.equal((await result.json()).code, 'bad_bins');
   }
@@ -111,6 +124,56 @@ test('signed history, a deterministic text receipt and late mismatches traverse 
   const retry = await send('arch', 'issue', {name: '通过的场次', revision: 0}, 'signed-slot');
   assert.equal(retry.status, 200);
   assert.equal(retry.result.exhibition.key, details.key);
+});
+
+test('a generation switch pins each show to its own audio and never substitutes another generation', async t => {
+  const {get, send} = await receiving(t, 'unused');
+  const first = [{id: 'chime', generation: 1, level: 65, pan: -27, delay: 0},
+    {id: 'wings', generation: 1, level: 48, pan: 39, delay: 115}];
+  const saved = await send('arch', 'save', {revision: 0, tracks: first}, 'gen-switch-save-1');
+  assert.equal(saved.status, 201);
+  const planOne = (await get('/api/desk/arch').then(reply => reply.json())).plan;
+  assert.deepEqual(planOne.tracks.map(track => track.generation), [1, 1]);
+  const heardOne = await send('arch', 'hear', {revision: 1, ...measured(planOne)}, 'gen-switch-hear-1');
+  assert.equal(heardOne.status, 201);
+  const issuedOne = await send('arch', 'issue', {revision: 1, name: '一代场次'}, 'gen-switch-issue-1');
+  assert.equal(issuedOne.status, 201);
+
+  const upgraded = await send('arch', 'save', {revision: 1, tracks:
+    [first[0], {...first[1], generation: 2}]}, 'gen-switch-save-2');
+  assert.equal(upgraded.status, 201);
+  const planTwo = (await get('/api/desk/arch').then(reply => reply.json())).plan;
+  assert.deepEqual(planTwo.tracks.map(track => track.generation), [1, 2]);
+  assert.notEqual(planTwo.fingerprint, planOne.fingerprint);
+
+  // The missing generation returns an explicit error for both body and outline.
+  for (const path of ['/api/audio/wings/9.wav', '/api/outline/wings/9/64']) {
+    const reply = await get(path);
+    assert.equal(reply.status, 404);
+    const body = await reply.json();
+    assert.equal(body.code, 'missing_sample');
+    assert.match(body.message, /鸽铃声纹/u);
+  }
+  // The first generation remains addressable and distinct from the second.
+  const [oldBody, newBody] = await Promise.all([
+    get('/api/audio/wings/1.wav').then(reply => reply.arrayBuffer()),
+    get('/api/audio/wings/2.wav').then(reply => reply.arrayBuffer()),
+  ]);
+  assert.notDeepEqual(Buffer.from(oldBody), Buffer.from(newBody));
+  const [oldOutline, newOutline] = await Promise.all([
+    get('/api/outline/wings/1/64').then(reply => reply.json()),
+    get('/api/outline/wings/2/64').then(reply => reply.json()),
+  ]);
+  assert.equal(oldOutline.generation, 1);
+  assert.equal(newOutline.generation, 2);
+  assert.notDeepEqual(oldOutline.bins, newOutline.bins);
+
+  // The archived show still references its first-generation samples and cues.
+  const archive = await get('/api/exhibitions/arch-1').then(reply => reply.json());
+  const wings = archive.plan.tracks.find(track => track.id === 'wings');
+  assert.equal(wings.generation, 1);
+  assert.equal(wings.digest, planOne.tracks[1].digest);
+  assert.deepEqual(wings.cues.map(cue => cue.frame), [2400, 13200, 31200]);
 });
 
 test('rejected payloads return explicit client errors with no revision change', async t => {
